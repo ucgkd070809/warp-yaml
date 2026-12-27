@@ -2412,7 +2412,7 @@ function masqueNode(dev, endpoint, name, network) {
     sni: ${随机SNI域名()}
     private-key: "${dev.privateKey}"
     public-key: "${dev.publicKey}"${v6}
-    ip: ${withMask(dev.addressV4, "/32")}
+    ip: ${String(dev.addressV4 || "172.16.0.2").split("/")[0]}
     congestion-controller: bbr
     ip-stack:
       mode: auto
@@ -2479,12 +2479,12 @@ function renderProxy(protocol, wg, masque, endpoint, name) {
  * @returns {{proxies: string, nodeNames: string[]}}
  *          proxies 首字符为 "\n"；nodeNames 顺序与 proxies 中的节点顺序一致。
  */
-function 生成proxies(wg, masque, endpoints = CFG.endpoints, includeIpv6 = false) {
+function 生成proxies(wg, masque, endpoints = CFG.endpoints, includeIpv6 = false, protocols = PROTOCOL_ORDER) {
     const used = new Set();
     const nodeNames = [];
     const blocks = [];
 
-    for (const protocol of PROTOCOL_ORDER) {
+    for (const protocol of protocols) {
         // 每协议独立展开（序号各自从 1 起）；IPv6 来源时同协议 IPv4 在前、IPv6 补充节点在后，序号连续
         expandEndpoints(protocol, masque, endpoints, includeIpv6).forEach((endpoint, index) => {
             const baseName = `${protocol}-${index + 1}`;
@@ -2694,8 +2694,8 @@ function renderMihomoConfig(template, { proxies, nodeNames, vpnGateProxies = "",
  * @param {boolean} [includeIpv6] 是否为 IPv6 来源请求（为 true 时追加各协议 ipv6s 补充节点）
  * @returns {string} 可被 mihomo 直接加载的完整 YAML（确定性输出，无时间戳）
  */
-function 生成完整配置(wg, masque, vpnGateNodes = [], endpoints = CFG.endpoints, includeIpv6 = false) {
-    const { proxies, nodeNames } = 生成proxies(wg, masque, endpoints, includeIpv6);
+function 生成完整配置(wg, masque, vpnGateNodes = [], endpoints = CFG.endpoints, includeIpv6 = false, protocols = PROTOCOL_ORDER) {
+    const { proxies, nodeNames } = 生成proxies(wg, masque, endpoints, includeIpv6, protocols);
     const gate = Array.isArray(vpnGateNodes) ? vpnGateNodes : [];
     // 每个落地节点块自带前导 "\n"；用 "\n" 连接后相邻两块之间恰好是 1 个空行
     const vpnGateProxies = gate.map(renderVpnGateProxy).join("\n");
@@ -4464,11 +4464,12 @@ async function handleSub(env, url, ua, includeIpv6 = false) {
             // YAML 订阅：并行取 VPN Gate 落地节点（库存 + 上游最新版合并）与在线端点配置。
             // 两者都永不抛错：落地节点为空时「🏠 落地选择」只剩 ["🚀 节点选择"]；
             // resolveEndpoints 失败时回退内置 CFG.endpoints。订阅照常 200。
+            const karing = url.searchParams.get("karing") === "1";
             const [vpnGateNodes, endpoints] = await Promise.all([
-                loadVPNGatePool(env),
+                karing ? Promise.resolve([]) : loadVPNGatePool(env),
                 resolveEndpoints(env, ua),
             ]);
-            body = 生成完整配置(wg, masque, vpnGateNodes, endpoints, includeIpv6);
+            body = 生成完整配置(wg, masque, vpnGateNodes, endpoints, includeIpv6, karing ? [PROTOCOL_AWG] : PROTOCOL_ORDER);
         }
     } catch {
         // 凭证损坏同样不给提示，避免暴露内部状态
