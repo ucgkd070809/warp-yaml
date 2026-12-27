@@ -2386,6 +2386,31 @@ function GetAmneziaWG(dev, endpoint, name = PROTOCOL_AWG) {
 `;
 }
 
+
+/** Karing(sing-box)兼容节点: flat wireguard, reserved base64 string, no peers/amnezia (Karing parser rejects int reserved) */
+function GetKaringWG(dev, endpoint, name = PROTOCOL_AWG) {
+    assertWgPrivateKey(dev.privateKey);
+    const fallback = defaultEndpoint(PROTOCOL_AWG, undefined);
+    const target = parseEndpoint(endpoint, fallback.port, fallback);
+    const reservedB64 = btoa(String.fromCharCode(...wgReserved(dev)));
+    const v6 = CFG.enableIpv6 && dev.addressV6 ? `\n    ipv6: "${withMask(dev.addressV6, "/128")}"` : "";
+    return `
+  - name: ${JSON.stringify(String(name))}
+    type: wireguard
+    server: ${yamlEndpointHost(target.ip)}
+    port: ${target.port}
+    ip: "172.16.0.2/32"${v6}
+    private-key: "${dev.privateKey}"
+    public-key: "${dev.serverPublicKey || WG_SERVER_PUBLIC_KEY}"
+    allowed-ips: ['0.0.0.0/0']
+    reserved: "${reservedB64}"
+    udp: true
+    mtu: ${CFG.mtu}
+    remote-dns-resolve: true
+    dns: [ ${CFG.dns.map(d=>JSON.stringify(String(d))).join(", ")} ]
+`;
+}
+
 /**
  * 生成一个 MASQUE 节点（network 决定 quic → H3 / h2 → H2）。
  *
@@ -2455,8 +2480,8 @@ function GetMASQUEH2(dev, endpoint, name = PROTOCOL_H2) {
  * @param {string} name 节点名
  * @returns {string} YAML 列表项文本
  */
-function renderProxy(protocol, wg, masque, endpoint, name) {
-    if (protocol === PROTOCOL_AWG) return GetAmneziaWG(wg, endpoint, name);
+function renderProxy(protocol, wg, masque, endpoint, name, karing=false) {
+    if (protocol === PROTOCOL_AWG) return karing ? GetKaringWG(wg, endpoint, name) : GetAmneziaWG(wg, endpoint, name);
     if (protocol === PROTOCOL_H2) return GetMASQUEH2(masque, endpoint, name);
     return GetMASQUEH3(masque, endpoint, name);
 }
@@ -2479,7 +2504,7 @@ function renderProxy(protocol, wg, masque, endpoint, name) {
  * @returns {{proxies: string, nodeNames: string[]}}
  *          proxies 首字符为 "\n"；nodeNames 顺序与 proxies 中的节点顺序一致。
  */
-function 生成proxies(wg, masque, endpoints = CFG.endpoints, includeIpv6 = false, protocols = PROTOCOL_ORDER) {
+function 生成proxies(wg, masque, endpoints = CFG.endpoints, includeIpv6 = false, protocols = PROTOCOL_ORDER, karing = false) {
     const used = new Set();
     const nodeNames = [];
     const blocks = [];
@@ -2490,7 +2515,7 @@ function 生成proxies(wg, masque, endpoints = CFG.endpoints, includeIpv6 = fals
             const baseName = `${protocol}-${index + 1}`;
             const name = uniqueNodeName(used, baseName);
             nodeNames.push(name);
-            blocks.push(renderProxy(protocol, wg, masque, endpoint, name));
+            blocks.push(renderProxy(protocol, wg, masque, endpoint, name, karing));
         });
     }
     return { proxies: blocks.join(""), nodeNames };
@@ -2694,8 +2719,8 @@ function renderMihomoConfig(template, { proxies, nodeNames, vpnGateProxies = "",
  * @param {boolean} [includeIpv6] 是否为 IPv6 来源请求（为 true 时追加各协议 ipv6s 补充节点）
  * @returns {string} 可被 mihomo 直接加载的完整 YAML（确定性输出，无时间戳）
  */
-function 生成完整配置(wg, masque, vpnGateNodes = [], endpoints = CFG.endpoints, includeIpv6 = false, protocols = PROTOCOL_ORDER) {
-    const { proxies, nodeNames } = 生成proxies(wg, masque, endpoints, includeIpv6, protocols);
+function 生成完整配置(wg, masque, vpnGateNodes = [], endpoints = CFG.endpoints, includeIpv6 = false, protocols = PROTOCOL_ORDER, karing = false) {
+    const { proxies, nodeNames } = 生成proxies(wg, masque, endpoints, includeIpv6, protocols, karing);
     const gate = Array.isArray(vpnGateNodes) ? vpnGateNodes : [];
     // 每个落地节点块自带前导 "\n"；用 "\n" 连接后相邻两块之间恰好是 1 个空行
     const vpnGateProxies = gate.map(renderVpnGateProxy).join("\n");
@@ -4469,7 +4494,7 @@ async function handleSub(env, url, ua, includeIpv6 = false) {
                 karing ? Promise.resolve([]) : loadVPNGatePool(env),
                 resolveEndpoints(env, ua),
             ]);
-            body = 生成完整配置(wg, masque, vpnGateNodes, endpoints, includeIpv6, karing ? [PROTOCOL_AWG] : PROTOCOL_ORDER);
+            body = 生成完整配置(wg, masque, vpnGateNodes, endpoints, includeIpv6, karing ? [PROTOCOL_AWG] : PROTOCOL_ORDER, karing);
         }
     } catch {
         // 凭证损坏同样不给提示，避免暴露内部状态
